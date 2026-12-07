@@ -81,7 +81,7 @@ def read_points(
                     raise ValueError(f"Consumption exceeds numeric range on CSV line {number}.")
                 meter_id = columns[index]
                 points.append(
-                    f'smartmeter_daily,meter_id={meter_id} '
+                    f'wiener-netze.{meter_id}.daily.kwh,meter_id={meter_id} '
                     f'kwh={amount},tariff="{meters[meter_id]}" {timestamp}'
                 )
     if not points:

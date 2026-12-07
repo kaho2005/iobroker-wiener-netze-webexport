@@ -1,6 +1,6 @@
 # Wiener Netze daily consumption on Linux
 
-The job downloads the portal CSV for both meters and writes daily consumption to an existing InfluxDB 1.x database. Each point in `smartmeter_daily` has the AT identifier as its `meter_id` tag, numeric field `kwh` and string field `tariff` (`tagstrom` or `nachtstrom`). The timestamp is midnight at the beginning of the consumption day in Europe/Vienna. UTC displays can show the previous evening. Reimporting a corrected value for the same meter and day updates the existing point.
+The job downloads the portal CSV for both meters and writes daily consumption to an existing InfluxDB 1.x database. Each meter has a measurement named `wiener-netze.<AT identifier>.daily.kwh`. Each point has the AT identifier as its `meter_id` tag, numeric field `kwh` and string field `tariff` (`tagstrom` or `nachtstrom`). The timestamp is midnight at the beginning of the consumption day in Europe/Vienna. UTC displays can show the previous evening. Reimporting a corrected value for the same meter and day updates the existing point.
 
 ## Clone the tested version
 
@@ -45,8 +45,8 @@ For backfill, pass `--csv` with a saved two-meter export covering the missing da
 Compare both series for a known day with the portal, then run the import again and check the same timestamps. This InfluxQL query shows recent values per meter in Austrian local time.
 
 ```sql
-SELECT "kwh", "tariff" FROM "smartmeter_daily"
-GROUP BY "meter_id" ORDER BY time DESC LIMIT 7 tz('Europe/Vienna')
+SELECT "kwh", "tariff" FROM /^wiener-netze\.AT[A-Z0-9]+\.daily\.kwh$/
+ORDER BY time DESC LIMIT 7 tz('Europe/Vienna')
 ```
 
 ## Set up browser downloads after approval

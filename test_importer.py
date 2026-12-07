@@ -27,8 +27,8 @@ class CSVTests(unittest.TestCase):
 
     def test_numeric_values_meter_mapping_and_retry(self):
         expected = [
-            'smartmeter_daily,meter_id=AT000A kwh=11.243,tariff="tagstrom" 1796079600',
-            'smartmeter_daily,meter_id=AT000B kwh=0.068,tariff="nachtstrom" 1796079600',
+            'wiener-netze.AT000A.daily.kwh,meter_id=AT000A kwh=11.243,tariff="tagstrom" 1796079600',
+            'wiener-netze.AT000B.daily.kwh,meter_id=AT000B kwh=0.068,tariff="nachtstrom" 1796079600',
         ]
         points = self.read("01.12.2026;11,243;;0,068;;")
         self.assertEqual(points, expected)
@@ -87,7 +87,7 @@ class InfluxHTTPTests(unittest.TestCase):
             worker.start()
             try:
                 url = f"http://127.0.0.1:{server.server_port}/influx/"
-                points = ['smartmeter_daily,meter_id=AT000A kwh=4.125,tariff="tagstrom" 10']
+                points = ['wiener-netze.AT000A.daily.kwh,meter_id=AT000A kwh=4.125,tariff="tagstrom" 10']
                 for _ in range(2):
                     write_points(points, url, "power data", "user", "test-password")
                 with self.assertRaisesRegex(RuntimeError, r"^InfluxDB write returned HTTP 401\.$"):
