@@ -1,5 +1,11 @@
 # Wiener Netze smart meter web export
 
-Run a Python cron job on Linux to download daily day-meter and night-meter consumption from the Wiener Netze web portal and write it to InfluxDB 1.x. See the [installation and operations guide](RUNBOOK.md) and [example configuration](config.example.ini).
+Import daily consumption for two Wiener Netze meters into InfluxDB 1.x. The importer accepts saved Tageswerte CSV files for manual imports and backfill. The optional Playwright job downloads new Tageswerte files from the portal and can run daily under cron.
 
-Run `python -m unittest -v` for the local test suite after installing the browser dependency. Tests exercise substitute portal pages and a local HTTP server. See [project state](PROJECT_STATE.md) for the scope and live acceptance checks.
+Each meter has a measurement named `wiener-netze.<AT identifier>.daily.kwh`. Within a measurement, reimporting a value for the same meter and Vienna calendar day updates the existing point.
+
+- [Installation and operations](RUNBOOK.md) covers Git updates, local CSV imports, and portal automation on RHEL 8.10.
+- [Example configuration](config.example.ini) lists the available settings. Keep actual meter identifiers and credentials on the server.
+- [Project state](PROJECT_STATE.md) records the verified deployment and the remaining acceptance checks.
+
+Run `python -m unittest -v` for the local test suite after installing Playwright and its Chromium browser. Tests exercise substitute portal pages and a local HTTP server.

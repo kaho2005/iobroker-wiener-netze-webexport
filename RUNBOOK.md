@@ -13,6 +13,20 @@ git switch --detach "$tested_commit"
 git rev-parse HEAD
 ```
 
+## Update an existing Git installation
+
+On `grafana`, use the existing SSH clone at `/root/wn-export`. Fetch `master`, then check out the commit you intend to deploy. `FETCH_HEAD` below is the commit fetched from `master` in that command. Check the resulting hash against the Git handover before running an import.
+
+```bash
+cd /root/wn-export &&
+git status --short --branch &&
+git fetch origin master &&
+git switch --detach FETCH_HEAD &&
+git rev-parse HEAD
+```
+
+The deployed measurement format was introduced in `d4fd48ae1b7f264c4dad04be6c53ead8b3d8ef10`. Documentation-only commits can be checked out without rebuilding the virtual environment or the portal image. The portal image contains the Python sources copied at build time. Rebuild it when deploying changes to those sources.
+
 ## Set up a local CSV import
 
 The CSV path needs Python 3.10 or later and system time zone data for Europe/Vienna. Create a local configuration under your Linux account.
@@ -28,6 +42,8 @@ fi
 
 In `config.ini`, replace each sample AT identifier with the full identifier **before the parentheses** in its CSV header. Assign day and night from the portal's meter details. Set the InfluxDB base URL and existing database name. Use HTTPS if sending credentials across a network.
 
+On RHEL 8.10, install `python3.12` through AppStream and use `python3.12 -m venv .venv`. The existing installation on `grafana` already uses Python 3.12 and `/root/wn-export/config.ini`. [Red Hat RHEL 8.10 release notes](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/8.10_release_notes/new-features)
+
 Use a saved export that contains both meters and verify it locally first.
 
 ```sh
@@ -40,7 +56,36 @@ For the first write, configure `INFLUX_USERNAME` and `INFLUX_PASSWORD` in the lo
 .venv/bin/python webexport.py --config "$cfg" --csv /path/to/your/two-meter-export.csv
 ```
 
-For backfill, pass `--csv` with a saved two-meter export covering the missing dates. The anonymized project example uses identical header identifiers and intentionally fails the identity check.
+### Backfill saved files on `grafana`
+
+Import one export at a time. Each CSV must contain Tageswerte and both configured AT identifiers. For overlapping exports, import the preferred version last. The importer reads the CSV in place and leaves it available for repeat imports. The anonymized project example uses identical header identifiers and intentionally fails the identity check.
+
+```bash
+cd /root/wn-export
+csv='/absolute/path/to/Tageswerte-November.csv'
+.venv/bin/python webexport.py --config config.ini --csv "$csv" --dry-run
+```
+
+After the expected number of values is reported, use the stored local credentials if already configured. Run the same two steps with a new `csv` path for each additional export.
+
+```bash
+(
+  . /root/.config/wn-export/portal.env &&
+  .venv/bin/python webexport.py --config config.ini --csv "$csv"
+)
+```
+
+If the credentials file has not been created, enter the InfluxDB credentials for this import. The password prompt is hidden and the exported variables are scoped to this block.
+
+```bash
+(
+  IFS= read -r -p 'InfluxDB user: ' INFLUX_USERNAME || exit 1
+  IFS= read -r -s -p 'InfluxDB password: ' INFLUX_PASSWORD || exit 1
+  printf '\n'
+  export INFLUX_USERNAME INFLUX_PASSWORD
+  .venv/bin/python webexport.py --config config.ini --csv "$csv"
+)
+```
 
 Compare both series for a known day with the portal, then run the import again and check the same timestamps. This InfluxQL query shows recent values per meter in Austrian local time.
 
@@ -49,7 +94,107 @@ SELECT "kwh", "tariff" FROM /^wiener-netze\.AT[A-Z0-9]+\.daily\.kwh$/
 ORDER BY time DESC LIMIT 7 tz('Europe/Vienna')
 ```
 
-## Set up browser downloads after approval
+When checking a historical backfill, filter that query to the CSV's time range before `ORDER BY`. Compare the two measurement names, tariffs, timestamps, and kWh values with the export. For a retry, compare the same result and run `SELECT COUNT("kwh")` over the same measurements and time range before and after the retry.
+
+## Portal automation on RHEL 8.10
+
+On `grafana`, the manual importer runs in the host virtual environment. For browser automation use a Podman image with the Playwright-supported Ubuntu 24.04 browser dependencies. The container runs as `pwuser`. It uses host networking to reach the existing `http://localhost:8086` endpoint and reads `/root/wn-export/config.ini` over standard input. [Playwright image documentation](https://playwright.dev/python/docs/docker) · [Podman host networking](https://docs.podman.io/en/v4.6.1/markdown/podman-run.1.html#network-mode-net)
+
+### Build the portal image once
+
+Run the RHEL setup as `root` on the existing installation. Use `podman image exists localhost/wn-export:d4fd48a` to check for an existing build of this revision. The build context contains the three tracked Python files from the verified application commit. Podman removes each run's container at exit and retains the image across reboots. `podman info --format '{{.Store.GraphRoot}}'` shows Podman's local storage directory.
+
+```bash
+dnf install podman cronie
+
+(
+  set -euo pipefail
+  build_dir=$(mktemp -d)
+  trap 'rm -rf -- "$build_dir"' EXIT
+
+  git -C /root/wn-export archive d4fd48ae1b7f264c4dad04be6c53ead8b3d8ef10 \
+    importer.py portal.py webexport.py | tar -xf - -C "$build_dir"
+
+  cat > "$build_dir/Containerfile" <<'EOF'
+FROM mcr.microsoft.com/playwright/python:v1.64.1-noble
+RUN python -m pip install --no-cache-dir playwright==1.64.1
+WORKDIR /app
+COPY importer.py portal.py webexport.py ./
+USER pwuser
+ENTRYPOINT ["python", "/app/webexport.py", "--config", "/dev/stdin"]
+EOF
+
+  podman build -t localhost/wn-export:d4fd48a "$build_dir"
+)
+```
+
+### Save the credentials once and test on the server
+
+Keep the four credentials in `/root/.config/wn-export/portal.env`, outside the Git clone. Reuse an existing working file. Run this block to create the file or replace its credentials. The prompts are hidden and the file is written with mode `600`.
+
+```bash
+install -d -m 700 /root/.config/wn-export
+
+(
+  set +x
+  set -e
+  umask 077
+  tmp=$(mktemp /root/.config/wn-export/portal.env.XXXXXX)
+  trap 'rm -f -- "$tmp"' EXIT
+
+  for name in WN_USERNAME WN_PASSWORD INFLUX_USERNAME INFLUX_PASSWORD; do
+    IFS= read -r -s -p "$name: " secret
+    printf '\n'
+    if [ -z "$secret" ]; then
+      printf '%s must have a value.\n' "$name" >&2
+      exit 1
+    fi
+    printf 'export %s=%q\n' "$name" "$secret" >> "$tmp"
+  done
+
+  mv -- "$tmp" /root/.config/wn-export/portal.env
+)
+```
+
+Create the launcher if it is missing. In `/root/wn-export/config.ini`, use the accepted meter mapping with `url = http://localhost:8086` and `database = iobroker` under `[influxdb]`.
+
+```bash
+cat > /root/.config/wn-export/run-portal <<'EOF'
+#!/bin/bash
+set -eu
+. /root/.config/wn-export/portal.env
+
+exec /usr/bin/podman run --rm --pull=never --interactive \
+  --network=host --cap-drop=ALL --security-opt=no-new-privileges \
+  --env=WN_USERNAME --env=WN_PASSWORD \
+  --env=INFLUX_USERNAME --env=INFLUX_PASSWORD \
+  localhost/wn-export:d4fd48a "$@" < /root/wn-export/config.ini
+EOF
+chmod 700 /root/.config/wn-export/run-portal
+
+/root/.config/wn-export/run-portal --dry-run
+```
+
+With the default seven-day window and complete readings, the portal dry run reports 14 daily values. Check that the selected dates and both meters match the expected export. After the dry run succeeds, run `/root/.config/wn-export/run-portal` once and compare the results in `iobroker` with the portal. A human-verification screen or portal error requires diagnosis before scheduling the job.
+
+### Schedule and check the first run
+
+Create the dedicated cron file after the first portal import succeeds. Reuse an existing equivalent job entry. The daily run is at 07:15 in `Europe/Vienna`. The lock prevents concurrent scheduled runs.
+
+```bash
+cat > /etc/cron.d/wn-export-portal <<'EOF'
+CRON_TZ=Europe/Vienna
+15 7 * * * root /usr/bin/flock -n /root/.config/wn-export/portal.lock /root/.config/wn-export/run-portal >> /root/.config/wn-export/portal.log 2>&1
+EOF
+chmod 644 /etc/cron.d/wn-export-portal
+systemctl enable --now crond
+systemctl is-enabled crond
+systemctl is-active crond
+```
+
+Expect `enabled` and `active`. After the first scheduled time, check `tail -n 20 /root/.config/wn-export/portal.log` and confirm new daily values in both measurements. After a reboot, `crond` starts automatically and reads the job for the next scheduled time. The seven-day window can recover missed days within that window. To pause the job, move `/etc/cron.d/wn-export-portal` outside `/etc/cron.d/`.
+
+## Native browser downloads on supported Linux distributions
 
 Use a Linux distribution supported by Playwright. Install the browser under the account that will run the job.
 
@@ -79,7 +224,7 @@ cfg="$HOME/.config/wn-export/config.ini"
 .venv/bin/python webexport.py --config "$cfg" --dry-run
 ```
 
-## Schedule the download
+### Schedule a native browser job
 
 Example user crontab entry (07:15 in the server's time zone). The lock prevents overlapping scheduled imports. Cron invokes the virtual environment directly and records failures via its usual output handling.
 

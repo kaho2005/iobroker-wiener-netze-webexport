@@ -1,5 +1,12 @@
 # Project state
 
+## Current deployment and acceptance
+
+- Server `grafana` runs RHEL 8.10 with Python 3.12 and InfluxDB 1.12.4. The GitHub SSH clone is installed under `/root/wn-export`. Its local configuration is `/root/wn-export/config.ini` and targets `http://localhost:8086`, database `iobroker`, using InfluxDB authentication.
+- Commit `d4fd48ae1b7f264c4dad04be6c53ead8b3d8ef10` introduced `wiener-netze.<AT identifier>.daily.kwh`. All 11 local tests passed for that code. The owner reported a Linux CSV dry run with 10 validated values, confirmed correct values for both meters in `iobroker`, and confirmed the same point counts after reimporting the file.
+- The owner has authorized scheduled portal downloads. The live portal dry run previously succeeded on Windows. The Podman build, portal dry run, authenticated portal import, and first scheduled run on `grafana` still need confirmation. The RHEL procedure in [RUNBOOK.md](RUNBOOK.md#portal-automation-on-rhel-810) uses a local credentials file and a daily schedule at 07:15 Europe/Vienna.
+- Additional saved daily CSV files can be imported individually from the Linux virtual environment. For overlapping exports, import the preferred version last because the same meter and date update the same point.
+
 ## Scope
 
 - Status: ACTIVE
@@ -38,4 +45,4 @@ Verification: The full local suite includes a browser regression for the privacy
 
 2026-12-07 live dry run: `webexport.py --config config.ini --dry-run` completed with exit code 0 on the local Windows setup. The updated browser flow downloaded the live export for 2026-11-30 through 2026-12-06. The importer validated all 14 expected daily values across both configured meters. Live portal acceptance is met for this window. Target Linux and InfluxDB verification remain open.
 
-Git handover: The owner selected Git for Linux installation and requested a separate installation chat. Start with a saved two-meter CSV on Linux, first using the dry run and then a confirmed write to the existing InfluxDB 1.x database. Keep credentials and meter configuration local. The owner prioritizes protecting the portal account. Leave scheduled portal access off until the owner confirms the provider-approved approach.
+Initial Git handover: The owner selected Git for Linux installation and requested a separate installation chat. The initial plan was to start with a saved two-meter CSV on Linux and confirm the InfluxDB write before authorizing scheduled portal access.
