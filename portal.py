@@ -24,13 +24,13 @@ def _fill_date(field, day):
     field.press("Tab")
 
 
-def _select_meters(page, meter_ids, selector):
+def _select_meters(page, meter_ids, selector, wizard):
     if not all(re.fullmatch(r"AT[A-Za-z0-9]+", meter_id) for meter_id in meter_ids):
         raise ValueError("Invalid AT identifier in meter configuration.")
     if selector and "{meter_id}" not in selector:
         raise ValueError("meter_checkbox must include {meter_id}.")
 
-    if not selector and len(meter_ids) == 2:
+    if not selector and not wizard and len(meter_ids) == 2:
         table = page.get_by_role("table").filter(
             has=page.get_by_role("columnheader", name="Zählpunkt", exact=True)
         )
@@ -47,6 +47,8 @@ def _select_meters(page, meter_ids, selector):
     for meter_id in meter_ids:
         if selector:
             checkbox = page.locator(selector.replace("{meter_id}", meter_id))
+        elif wizard:
+            checkbox = page.locator(f'input[type="checkbox"][id$="/{meter_id}"]')
         else:
             row = page.get_by_role("row").filter(has_text=re.compile(
                 rf"(?<![A-Za-z0-9]){re.escape(meter_id)}(?![A-Za-z0-9])"
@@ -55,54 +57,118 @@ def _select_meters(page, meter_ids, selector):
         checkbox.check()
 
 
-def _use_portal(page, destination, start, end, meter_ids, config, username, password):
-    """Control the normal login and export forms. Selectors can be adapted per installation."""
+def _control(page, config, key, default):
+    selector = config.get("selectors", key, fallback="")
+    return page.locator(selector) if selector else default
+
+
+def _sign_in(page, config, username, password):
+    from playwright.sync_api import Error
+
+    try:
+        page.goto(PORTAL_URL, wait_until="commit")
+    except Error:
+        raise RuntimeError("Could not open the portal.") from None
+    phase = "opening the logwien email form"
+    try:
+        login_entry = config.get("selectors", "login_entry", fallback="")
+        if login_entry:
+            page.locator(login_entry).click()
+        user_field = _control(page, config, "username", page.locator(
+            'input:is([name="username"], [type="email"], [autocomplete="username"]):visible'
+        ))
+        user_field.wait_for()
+        _check_login_origin(page.url)
+        user_field.fill(username)
+
+        phase = "opening the logwien password form"
+        pass_field = _control(page, config, "password", page.locator('input[type="password"]:visible'))
+        next_button = _control(page, config, "username_next", page.locator("#stepEmail_loginContinueButton:visible"))
+        next_button.or_(pass_field).first.wait_for()
+        if next_button.is_visible():
+            next_button.click()
+        pass_field.wait_for()
+        _check_login_origin(page.url)
+
+        phase = "submitting the logwien password form"
+        pass_field.fill(password)
+        submit = page.locator("#stepPw_submitButton:visible")
+        if not submit.is_visible():
+            submit = page.locator(
+                'form:has(input[type="password"]) :is(button, input)[type="submit"]:visible'
+            )
+        _control(page, config, "sign_in", submit).click()
+    except Error:
+        if urlsplit(page.url).hostname == "validate.perfdrive.com":
+            raise RuntimeError("The portal requests human verification in the browser.") from None
+        raise RuntimeError(f"Portal login failed while {phase}.") from None
+
+
+def _export_csv(page, destination, start, end, meter_ids, config):
+    """Download from the portal once the browser has signed in."""
+    from playwright.sync_api import TimeoutError
+
     def control(key, default):
-        selector = config.get("selectors", key, fallback="")
-        return page.locator(selector) if selector else default
+        return _control(page, config, key, default)
 
-    def optional_click(key):
-        selector = config.get("selectors", key, fallback="")
-        if selector:
-            page.locator(selector).click()
-
-    page.goto(PORTAL_URL, wait_until="domcontentloaded")
-    optional_click("login_entry")
-    user_field = control("username", page.locator(
-        'input:is([name="username"], [type="email"], [autocomplete="username"]):visible'
-    ))
-    user_field.wait_for()
-    _check_login_origin(page.url)
-    user_field.fill(username)
-    optional_click("username_next")
-    pass_field = control("password", page.locator('input[type="password"]:visible'))
-    pass_field.wait_for()
-    _check_login_origin(page.url)
-    pass_field.fill(password)
-    control("sign_in", page.locator('form:has(input[type="password"]) :is(button, input)[type="submit"]:visible')).click()
-
-    export_page = control("export_page", page.get_by_role("link", name="Datenexport", exact=True)
-                          .or_(page.get_by_role("button", name="Datenexport", exact=True))
-                          .or_(page.get_by_role("menuitem", name="Datenexport", exact=True)))
-    menu = control("menu", page.get_by_text("Verbrauchsdaten", exact=True))
-    menu.or_(export_page).filter(visible=True).first.wait_for()
+    export_card = page.locator("a.c-card__link").filter(
+        has=page.get_by_role("heading", name="Datenexport", exact=True)
+    )
+    export_page = control(
+        "export_page",
+        page.get_by_role("link", name="Datenexport", exact=True)
+        .or_(page.get_by_role("button", name="Datenexport", exact=True))
+        .or_(page.get_by_role("menuitem", name="Datenexport", exact=True))
+        .or_(export_card),
+    ).filter(visible=True).first
+    menu = control(
+        "menu",
+        page.get_by_role("link", name="Verbrauchsdaten", exact=True)
+        .or_(page.get_by_role("button", name="Verbrauchsdaten", exact=True)),
+    )
+    reject_optional_cookies = page.get_by_role("button", name="Nichts akzeptieren", exact=True)
+    ready = menu.or_(export_page)
+    ready.or_(reject_optional_cookies).filter(visible=True).first.wait_for()
+    if reject_optional_cookies.is_visible():
+        reject_optional_cookies.click()
+    ready.filter(visible=True).first.wait_for()
     if not export_page.is_visible():
         menu.click()
     export_page.click()
-    for key, label, day in (("start_date", "Zeitpunkt von", start), ("end_date", "Zeitpunkt bis", end)):
-        _fill_date(control(key, page.get_by_label(re.compile(label, re.I))), day)
 
+    daily_radio = page.locator("#radio-DayValues:visible")
     value_type = control("value_type", page.get_by_role("combobox"))
-    if value_type.evaluate("element => element.tagName") == "SELECT":
+    daily_radio.or_(value_type).filter(visible=True).first.wait_for()
+    wizard = daily_radio.is_visible()
+    meter_selector = config.get("selectors", "meter_checkbox", fallback="")
+    if wizard:
+        daily_radio.check()
+        next_button = page.get_by_role("button", name="Weiter", exact=True)
+        next_button.click()
+        _select_meters(page, meter_ids, meter_selector, wizard)
+        next_button.click()
+    elif value_type.evaluate("element => element.tagName") == "SELECT":
         value_type.select_option(label="Tageswerte")
     else:
         value_type.click()
         control("daily_option", page.get_by_role("option", name="Tageswerte", exact=True)).click()
 
-    _select_meters(page, meter_ids, config.get("selectors", "meter_checkbox", fallback=""))
+    if wizard:
+        _fill_date(control("start_date", page.locator("#dateFrom")), start)
+        _fill_date(control("end_date", page.locator("#dateTo")), end)
+    else:
+        _fill_date(control("start_date", page.get_by_label(re.compile("Zeitpunkt von", re.I))), start)
+        _fill_date(control("end_date", page.get_by_label(re.compile("Zeitpunkt bis", re.I))), end)
+        _select_meters(page, meter_ids, meter_selector, wizard)
 
-    with page.expect_download() as download:
-        control("export_button", page.get_by_role("button", name="Exportieren", exact=True)).click()
+    button_label = "Daten exportieren" if wizard else "Exportieren"
+    try:
+        with page.expect_download() as download:
+            control("export_button", page.get_by_role("button", name=button_label, exact=True)).click()
+    except TimeoutError:
+        if page.get_by_text("Es ist ein Netzwerkfehler passiert", exact=False).is_visible():
+            raise RuntimeError("The portal reported a network error during export.") from None
+        raise
     download.value.save_as(destination)
 
 
@@ -118,20 +184,30 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
     except ImportError:
         raise RuntimeError("Install requirements.txt and run python -m playwright install chromium.") from None
 
-    timeout = config.getint("portal", "timeout_seconds", fallback=30)
+    timeout = config.getint("portal", "timeout_seconds", fallback=60)
     if timeout <= 0:
         raise ValueError("portal.timeout_seconds must be positive.")
+    pause = config.getint("portal", "action_pause_ms", fallback=1500)
+    if not 0 <= pause <= 10000:
+        raise ValueError("portal.action_pause_ms must be between 0 and 10000.")
     phase = "starting Chromium (install the browser with python -m playwright install chromium)"
+    page = None
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=config.getboolean("portal", "headless", fallback=True))
+            browser = playwright.chromium.launch(
+                headless=config.getboolean("portal", "headless", fallback=True), slow_mo=pause
+            )
             context = browser.new_context(accept_downloads=True, locale="de-AT", timezone_id="Europe/Vienna")
             page = context.new_page()
             page.set_default_timeout(timeout * 1000)
-            phase = "using the login or export form (check credentials and configured selectors)"
-            _use_portal(page, destination, start, end, meter_ids, config, username, password)
+            phase = "signing in via logwien"
+            _sign_in(page, config, username, password)
+            phase = "opening Datenexport or downloading the CSV"
+            _export_csv(page, destination, start, end, meter_ids, config)
             context.close()
             browser.close()
     except Error:
         # Playwright call logs can contain credential values, meter IDs and session URLs.
+        if page and urlsplit(page.url).hostname == "validate.perfdrive.com":
+            raise RuntimeError("The portal requests human verification in the browser.") from None
         raise RuntimeError(f"Portal download failed while {phase}.") from None
