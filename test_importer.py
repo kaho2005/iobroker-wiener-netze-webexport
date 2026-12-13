@@ -40,6 +40,23 @@ class CSVTests(unittest.TestCase):
         self.assertEqual(len(self.read("01.12.2026;0,000;;;;")), 1)
         self.assertIn("kwh=0.000", read_points(self.path, METERS)[0])
 
+    def test_trailing_empty_fields_and_days_without_readings(self):
+        expected = self.read("01.12.2026;1;;2;;\n04.12.2026;3;;4;;")
+        self.assertEqual(self.read("01.12.2026;1;;2\n02.12.2026;\n03.12.2026\n"
+                                   ";;\n04.12.2026;3;;4;;;;"), expected)
+
+    def test_unexpected_columns_show_layout_without_csv_values(self):
+        for row, width, populated in [
+                ("01.12.2026;123,456;", 3, "1, 2"),
+                ("01.12.2026;1;;2;;;123,456", 7, "1, 2, 4, 7"),
+        ]:
+            with self.subTest(row=row):
+                with self.assertRaises(ValueError) as error:
+                    self.read(row)
+                self.assertEqual(str(error.exception),
+                                 f"Unexpected columns on CSV line 2: header has 6 fields, row has {width}; "
+                                 f"meter fields: 2, 4; nonempty fields: {populated}.")
+
     def test_local_midnight_respects_both_clock_changes(self):
         for days, hours in [(("29.03.2026", "30.03.2026"), 23),
                             (("25.10.2026", "26.10.2026"), 25)]:
@@ -58,7 +75,7 @@ class CSVTests(unittest.TestCase):
         for rows in [
                 "31.11.2026;1;;2;;", "01.12.2026;1;;2;;\n01.12.2026;3;;4;;",
                 "01.12.2026;1;;NaN;;", "01.12.2026;1;;-0,1;;",
-                "01.12.2026;1;2;;;", "01.12.2026;1;;2", "01.12.2026;;;;;",
+                "01.12.2026;1;2;;;", "01.12.2026;;;;;",
         ]:
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 self.read(rows)

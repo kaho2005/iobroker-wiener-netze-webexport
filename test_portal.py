@@ -1,16 +1,19 @@
 """Exercise the browser against local substitute pages without portal accounts."""
 
+import contextlib
+import io
 import os
 import tempfile
 import unittest
 from configparser import ConfigParser
 from datetime import date
 from pathlib import Path
+from unittest.mock import Mock, patch
 
-from portal import PORTAL_URL, _check_login_origin, _export_csv, _sign_in
+from portal import PORTAL_URL, _check_login_origin, _export_csv, _sign_in, download_csv
 
 try:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError, sync_playwright
 except ImportError:
     sync_playwright = None
 
@@ -21,6 +24,37 @@ class PortalTest(unittest.TestCase):
         for url in ("http://log.wien", "https://log.wien.example", "https://other.invalid"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 _check_login_origin(url)
+
+    @unittest.skipUnless(sync_playwright, "Playwright is required for the login test")
+    def test_email_form_timeout_retries_before_sending_credentials(self):
+        with patch.dict(os.environ, WN_USERNAME="test@example.invalid", WN_PASSWORD="test"), \
+                patch("playwright.sync_api.sync_playwright") as playwright, \
+                patch("portal._export_csv") as export, patch("portal.sleep") as wait, \
+                contextlib.redirect_stderr(io.StringIO()) as log:
+            browser = playwright.return_value.__enter__.return_value.chromium.launch.return_value
+            first, second = Mock(), Mock()
+            browser.new_context.side_effect = [first, second]
+            for context in (first, second):
+                page = context.new_page.return_value
+                page.goto.return_value.status = 200
+                page.url = "https://log.wien/session?token=private"
+            field = first.new_page.return_value.locator.return_value
+            field.wait_for.side_effect = TimeoutError("private error details")
+
+            def no_credentials_sent(_):
+                field.fill.assert_not_called()
+                first.close.assert_called_once()
+
+            wait.side_effect = no_credentials_sent
+            download_csv(Path("test.csv"), date(2026, 12, 1), date(2026, 12, 2),
+                         ["AT001", "AT002"], ConfigParser())
+            self.assertEqual(browser.new_context.call_count, 2)
+            wait.assert_called_once_with(30)
+            export.assert_called_once()
+            field.fill.assert_not_called()
+            second.new_page.return_value.locator.return_value.fill.assert_any_call("test")
+            self.assertIn("email form (log.wien). Retrying once", log.getvalue())
+            self.assertNotIn("private", log.getvalue())
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the local browser test")
     def test_ui_to_csv(self):

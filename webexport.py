@@ -33,8 +33,10 @@ def run(args) -> None:
         days = config.getint("portal", "lookback_days", fallback=7)
         if not 1 <= days <= 31:
             raise ValueError("Configure lookback_days between 1 and 31.")
-        today = datetime.now(ZoneInfo("Europe/Vienna")).date()
+        now = datetime.now(ZoneInfo("Europe/Vienna"))
+        today = now.date()
         start, end = today - timedelta(days=days), today - timedelta(days=1)
+        print(f"{now.isoformat(timespec='seconds')}: downloading {start} through {end}.", flush=True)
         with tempfile.TemporaryDirectory(prefix="wn-export-") as directory:
             path = Path(directory) / "daily.csv"
             download_csv(path, start, end, list(meters), config)

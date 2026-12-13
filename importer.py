@@ -52,12 +52,21 @@ def read_points(
         rows = csv.reader(stream, delimiter=";", strict=True)
         header = next(rows, [])
         columns = _meter_columns(header, meters)
+        required_width = max(columns) + 1
         for row in rows:
-            if not row:
+            cells = [index for index, value in enumerate(row) if value.strip()]
+            if not cells:
                 continue
             number = rows.line_num
-            if len(row) != len(header):
-                raise ValueError(f"Unexpected number of columns on CSV line {number}.")
+            # Empty trailing fields can vary. A row with readings must include both meter positions.
+            if (len(row) < required_width and cells != [0]) or cells[-1] >= len(header):
+                meter_positions = ", ".join(str(index + 1) for index in columns)
+                populated_positions = ", ".join(str(index + 1) for index in cells)
+                raise ValueError(
+                    f"Unexpected columns on CSV line {number}: header has {len(header)} fields, "
+                    f"row has {len(row)}; meter fields: {meter_positions}; "
+                    f"nonempty fields: {populated_positions}."
+                )
             try:
                 day = datetime.strptime(row[0].strip(), "%d.%m.%Y").date()
             except ValueError:
@@ -68,12 +77,12 @@ def read_points(
                 raise ValueError(f"Repeated date on CSV line {number}.")
             seen_dates.add(day)
             timestamp = int(datetime.combine(day, time.min, timezone).timestamp())
-            for index, raw_value in enumerate(row[1:], 1):
-                value = raw_value.strip()
-                if not value:
+            for index in cells:
+                if index == 0:
                     continue
                 if index not in columns:
-                    raise ValueError(f"Value in unlabeled column on CSV line {number}.")
+                    raise ValueError(f"Value in unlabeled column {index + 1} on CSV line {number}.")
+                value = row[index].strip()
                 if not KWH_VALUE.fullmatch(value):
                     raise ValueError(f"Invalid consumption on CSV line {number}.")
                 amount = value.replace(".", "").replace(",", ".")

@@ -27,6 +27,8 @@ git rev-parse HEAD
 
 The deployed measurement format was introduced in `d4fd48ae1b7f264c4dad04be6c53ead8b3d8ef10`. Documentation-only commits can be checked out without rebuilding the virtual environment or the portal image. The portal image contains the Python sources copied at build time. Rebuild it when deploying changes to those sources.
 
+On `grafana`, run `bash /root/wn-export/deploy-portal.sh` as `root` after checking out the tested GitHub commit. It uses the existing local `localhost/wn-export:d4fd48a` image and the checked-out commit's Python files. After a successful startup check, it backs up `run-portal` and switches its image under the cron job's lock. The next scheduled run uses the new image. The startup check prints the program's help without opening the portal. The initial setup below documents how to build the local base image.
+
 ## Set up a local CSV import
 
 The CSV path needs Python 3.10 or later and system time zone data for Europe/Vienna. Create a local configuration under your Linux account.
@@ -192,7 +194,7 @@ systemctl is-enabled crond
 systemctl is-active crond
 ```
 
-Expect `enabled` and `active`. After the first scheduled time, check `tail -n 20 /root/.config/wn-export/portal.log` and confirm new daily values in both measurements. After a reboot, `crond` starts automatically and reads the job for the next scheduled time. The seven-day window can recover missed days within that window. To pause the job, move `/etc/cron.d/wn-export-portal` outside `/etc/cron.d/`.
+Expect `enabled` and `active`. After the first scheduled time, check `tail -n 20 /root/.config/wn-export/portal.log` and confirm new daily values in both measurements. Each portal run logs its start time in Europe/Vienna and its requested date range. If a data row has an unexpected layout, the log reports the number of fields and which positions contain data without printing the CSV contents. After a reboot, `crond` starts automatically and reads the job for the next scheduled time. The seven-day window can recover missed days within that window. To pause the job, move `/etc/cron.d/wn-export-portal` outside `/etc/cron.d/`.
 
 ## Native browser downloads on supported Linux distributions
 
@@ -240,6 +242,6 @@ The browser follows the account login and the portal's **Verbrauchsdaten → Dat
 
 The login flow handles the logwien email page and its **Weiter** button before entering the password. If a control changes, set `headless = false` under `[portal]` on a machine with a graphical session, then repeat the dry run to see where it stops. Adjust `timeout_seconds` under `[portal]` for slow responses. The optional `[selectors]` section accepts Playwright locator strings for individual controls. Login controls are `login_entry` (optional first click), `username`, `username_next` (the button between email and password), `password` and `sign_in`. Export controls are `menu`, `export_page`, `start_date`, `end_date`, `value_type`, `daily_option`, `meter_checkbox` and `export_button`. A custom meter checkbox selector must contain the literal placeholder `{meter_id}` and match one checkbox per identifier.
 
-The browser runs actions sequentially with a fixed delay of 1,500 milliseconds, configurable via `action_pause_ms` in `[portal]`. Each run attempts login once. The public demo may require a browser challenge. If the scheduled login requires human verification, the job exits with a portal error and produces no import. Run the portal dry run from the intended host before enabling cron.
+The browser runs actions sequentially with a fixed delay of 1,500 milliseconds, configurable via `action_pause_ms` in `[portal]`. If the browser times out waiting for the email form, it waits 30 seconds and tries once in a new browser session. The public demo may require a browser challenge. If the scheduled login requires human verification, the job exits with a portal error and produces no import. Run the portal dry run from the intended host before enabling cron.
 
 The InfluxDB writer uses a single line-protocol POST to the v1 write endpoint with second precision. A successful write returns HTTP 204. [InfluxDB 1.x write API](https://docs.influxdata.com/influxdb/v1/api/write/)

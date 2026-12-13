@@ -2,13 +2,20 @@
 
 import os
 import re
+import sys
 from configparser import ConfigParser
 from datetime import date
 from pathlib import Path
+from time import sleep
 from urllib.parse import urlsplit
 
 
 PORTAL_URL = "https://smartmeter-web.wienernetze.at/"
+LOGIN_RETRY_SECONDS = 30
+
+
+class _LoginFormTimeout(RuntimeError):
+    pass
 
 
 def _check_login_origin(url):
@@ -63,13 +70,17 @@ def _control(page, config, key, default):
 
 
 def _sign_in(page, config, username, password):
-    from playwright.sync_api import Error
+    from playwright.sync_api import Error, TimeoutError
 
     try:
-        page.goto(PORTAL_URL, wait_until="commit")
+        response = page.goto(PORTAL_URL, wait_until="commit")
     except Error:
         raise RuntimeError("Could not open the portal.") from None
-    phase = "opening the logwien email form"
+    if urlsplit(page.url).hostname == "validate.perfdrive.com":
+        raise RuntimeError("The portal requests human verification in the browser.")
+    if response and response.status >= 400:
+        raise RuntimeError(f"Portal sign-in entry returned HTTP {response.status}.")
+
     try:
         login_entry = config.get("selectors", "login_entry", fallback="")
         if login_entry:
@@ -78,6 +89,17 @@ def _sign_in(page, config, username, password):
             'input:is([name="username"], [type="email"], [autocomplete="username"]):visible'
         ))
         user_field.wait_for()
+    except Error as error:
+        host = urlsplit(page.url).hostname
+        if host == "validate.perfdrive.com":
+            raise RuntimeError("The portal requests human verification in the browser.") from None
+        if isinstance(error, TimeoutError):
+            location = host if host in {"log.wien", "smartmeter-web.wienernetze.at"} else "unknown host"
+            raise _LoginFormTimeout(f"Timed out opening the logwien email form ({location}).") from None
+        raise RuntimeError("Portal login failed while opening the logwien email form.") from None
+
+    phase = "entering the logwien email address"
+    try:
         _check_login_origin(page.url)
         user_field.fill(username)
 
@@ -197,14 +219,24 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
             browser = playwright.chromium.launch(
                 headless=config.getboolean("portal", "headless", fallback=True), slow_mo=pause
             )
-            context = browser.new_context(accept_downloads=True, locale="de-AT", timezone_id="Europe/Vienna")
-            page = context.new_page()
-            page.set_default_timeout(timeout * 1000)
-            phase = "signing in via logwien"
-            _sign_in(page, config, username, password)
-            phase = "opening Datenexport or downloading the CSV"
-            _export_csv(page, destination, start, end, meter_ids, config)
-            context.close()
+            for attempt in range(2):
+                phase = "creating the browser session"
+                context = browser.new_context(accept_downloads=True, locale="de-AT", timezone_id="Europe/Vienna")
+                try:
+                    page = context.new_page()
+                    page.set_default_timeout(timeout * 1000)
+                    phase = "signing in via logwien"
+                    _sign_in(page, config, username, password)
+                    phase = "opening Datenexport or downloading the CSV"
+                    _export_csv(page, destination, start, end, meter_ids, config)
+                    break
+                except _LoginFormTimeout as error:
+                    if attempt > 0:
+                        raise
+                    print(f"{error} Retrying once in {LOGIN_RETRY_SECONDS} seconds.", file=sys.stderr)
+                finally:
+                    context.close()
+                sleep(LOGIN_RETRY_SECONDS)
             browser.close()
     except Error:
         # Playwright call logs can contain credential values, meter IDs and session URLs.
