@@ -1,18 +1,25 @@
 import contextlib
 import io
+import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 from webexport import main
 
 
+PORTAL_START = datetime.fromisoformat("2026-12-16T07:15:02+01:00")
+PORTAL_HEADING = "2026-12-16T07:15:02+01:00: downloading 2026-12-09 through 2026-12-15."
+INDENT = " " * 27
+
+
 class CommandTest(unittest.TestCase):
     def test_portal_job_window_and_dry_run(self):
         meters = ["AT000A", "AT000B"]
 
-        def fake_download(path, start, end, selected, config):
+        def fake_download(path, start, end, selected, config, *, report):
             self.assertEqual(selected, meters)
             self.assertEqual((end - start).days, 6)
             path.write_text(
@@ -28,13 +35,43 @@ class CommandTest(unittest.TestCase):
             args = ["--config", str(config)]
             with patch("portal.download_csv", side_effect=fake_download), \
                     patch("webexport.write_points") as write, \
-                    contextlib.redirect_stdout(io.StringIO()):
+                    patch("webexport.datetime") as clock, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                clock.now.return_value = PORTAL_START
                 self.assertEqual(main([*args, "--dry-run"]), 0)
                 write.assert_not_called()
                 self.assertEqual(main(args), 0)
                 points, url, database, *_ = write.call_args.args
                 self.assertEqual(len(points), 2)
                 self.assertEqual((url, database), ("http://localhost:8086", "energy"))
+                self.assertEqual(output.getvalue().splitlines(), [
+                    PORTAL_HEADING,
+                    f"{INDENT}2 of 14 daily values available.",
+                    f"{INDENT}Validated 2 daily values (dry run).",
+                    PORTAL_HEADING,
+                    f"{INDENT}2 of 14 daily values available.",
+                    f"{INDENT}Wrote 2 daily values.",
+                ])
+
+    def test_portal_retry_and_failure_align_under_run_start(self):
+        def failed_download(*args, report):
+            report("Timed out opening the logwien email form. Retrying once.", file=sys.stderr)
+            raise RuntimeError("Portal download failed while opening Datenexport or downloading the CSV.")
+
+        config = Path(__file__).with_name("config.example.ini")
+        with patch("portal.download_csv", side_effect=failed_download), \
+                patch("webexport.write_points") as write, \
+                patch("webexport.datetime") as clock, \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(output):
+            clock.now.return_value = PORTAL_START
+            self.assertEqual(main(["--config", str(config)]), 1)
+            write.assert_not_called()
+        self.assertEqual(output.getvalue().splitlines(), [
+            PORTAL_HEADING,
+            f"{INDENT}Timed out opening the logwien email form. Retrying once.",
+            f"{INDENT}Import failed: Portal download failed while opening Datenexport or downloading the CSV.",
+        ])
 
     def test_invalid_export_never_reaches_database(self):
         with tempfile.TemporaryDirectory() as directory:

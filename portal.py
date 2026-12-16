@@ -195,7 +195,7 @@ def _export_csv(page, destination, start, end, meter_ids, config):
 
 
 def download_csv(destination: Path, start: date, end: date, meter_ids: list[str],
-                 config: ConfigParser) -> None:
+                 config: ConfigParser, *, report=print) -> None:
     """Save the website download to the caller's private working directory."""
     username = os.environ.get("WN_USERNAME")
     password = os.environ.get("WN_PASSWORD")
@@ -233,7 +233,7 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
                 except _LoginFormTimeout as error:
                     if attempt > 0:
                         raise
-                    print(f"{error} Retrying once in {LOGIN_RETRY_SECONDS} seconds.", file=sys.stderr)
+                    report(f"{error} Retrying once in {LOGIN_RETRY_SECONDS} seconds.", file=sys.stderr)
                 finally:
                     context.close()
                 sleep(LOGIN_RETRY_SECONDS)

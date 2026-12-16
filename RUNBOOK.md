@@ -194,7 +194,7 @@ systemctl is-enabled crond
 systemctl is-active crond
 ```
 
-Expect `enabled` and `active`. After the first scheduled time, check `tail -n 20 /root/.config/wn-export/portal.log` and confirm new daily values in both measurements. Each portal run logs its start time in Europe/Vienna and its requested date range. If a data row has an unexpected layout, the log reports the number of fields and which positions contain data without printing the CSV contents. After a reboot, `crond` starts automatically and reads the job for the next scheduled time. The seven-day window can recover missed days within that window. To pause the job, move `/etc/cron.d/wn-export-portal` outside `/etc/cron.d/`.
+Expect `enabled` and `active`. After the first scheduled time, check `tail -n 20 /root/.config/wn-export/portal.log` and confirm new daily values in both measurements. Each portal run logs its start time in Europe/Vienna and its requested date range on one line. Counts, retries, and errors appear on indented lines below it. If a data row has an unexpected layout, the log reports the number of fields and which positions contain data without printing the CSV contents. After a reboot, `crond` starts automatically and reads the job for the next scheduled time. The seven-day window can recover missed days within that window. To pause the job, move `/etc/cron.d/wn-export-portal` outside `/etc/cron.d/`.
 
 ## Native browser downloads on supported Linux distributions
 
