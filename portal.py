@@ -162,7 +162,39 @@ def _sign_in(page, config, username, password, *, step=_no_progress):
         raise RuntimeError(f"Portal login failed while {phase}.") from None
 
 
-def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_progress):
+def _wait_for_portal_menu(page, ready, reject_optional_cookies, *, step, report):
+    from playwright.sync_api import TimeoutError
+
+    visible_menu = ready.filter(visible=True).first
+    entry = ready.or_(reject_optional_cookies).filter(visible=True).first
+    for attempt in range(2):
+        step("waiting for the portal menu after reloading" if attempt else "waiting for the portal menu after sign-in")
+        entry.wait_for()
+        if not reject_optional_cookies.is_visible():
+            return
+
+        try:
+            step("dismissing the cookie dialog")
+            reject_optional_cookies.click()
+            step("waiting for the cookie dialog to close")
+            reject_optional_cookies.wait_for(state="hidden")
+            step("waiting for the portal menu after the cookie dialog")
+            visible_menu.wait_for()
+        except TimeoutError:
+            origin = urlsplit(page.url)
+            if attempt or origin.scheme != "https" or origin.netloc != urlsplit(PORTAL_URL).netloc:
+                raise
+            report("Portal menu unavailable after handling the cookie dialog. Reloading the portal once.",
+                   file=sys.stderr)
+            step("reloading the portal after the cookie dialog")
+            response = page.reload(wait_until="commit")
+            if response and response.status >= 400:
+                raise RuntimeError(f"Portal reload returned HTTP {response.status}.")
+        else:
+            return
+
+
+def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_progress, report=print):
     """Download from the portal once the browser has signed in."""
     from playwright.sync_api import TimeoutError
 
@@ -185,14 +217,7 @@ def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_pr
         .or_(page.get_by_role("button", name="Verbrauchsdaten", exact=True)),
     )
     reject_optional_cookies = page.get_by_role("button", name="Nichts akzeptieren", exact=True)
-    ready = menu.or_(export_page)
-    step("waiting for the portal menu after sign-in")
-    ready.or_(reject_optional_cookies).filter(visible=True).first.wait_for()
-    if reject_optional_cookies.is_visible():
-        step("dismissing the cookie dialog")
-        reject_optional_cookies.click()
-        step("waiting for the portal menu after the cookie dialog")
-    ready.filter(visible=True).first.wait_for()
+    _wait_for_portal_menu(page, menu.or_(export_page), reject_optional_cookies, step=step, report=report)
     if not export_page.is_visible():
         step("opening Verbrauchsdaten")
         menu.click()
@@ -292,7 +317,7 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
                         debug(f"Browser session {attempt + 1}.")
                         _observe_page(page, debug)
                     _sign_in(page, config, username, password, step=step)
-                    _export_csv(page, destination, start, end, meter_ids, config, step=step)
+                    _export_csv(page, destination, start, end, meter_ids, config, step=step, report=report)
                     break
                 except _LoginFormTimeout as error:
                     if attempt > 0:

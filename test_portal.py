@@ -10,7 +10,8 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from portal import PORTAL_URL, _check_login_origin, _export_csv, _observe_page, _sign_in, download_csv
+from portal import (PORTAL_URL, _check_login_origin, _export_csv, _observe_page, _sign_in,
+                    _wait_for_portal_menu, download_csv)
 
 try:
     from playwright.sync_api import TimeoutError, sync_playwright
@@ -47,7 +48,7 @@ class PortalTest(unittest.TestCase):
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the login test")
     def test_download_timeout_reports_the_last_step(self):
-        def timed_out(*args, step):
+        def timed_out(*args, step, report):
             step("waiting for the CSV download")
             raise TimeoutError("private Playwright call log")
 
@@ -189,4 +190,43 @@ class PortalTest(unittest.TestCase):
             _export_csv(page, destination, date(2025, 3, 29), date(2025, 3, 31),
                         ["AT001", "AT002"], ConfigParser())
             self.assertEqual(destination.read_text(), "wizard CSV")
+            browser.close()
+
+    @unittest.skipUnless(sync_playwright, "Playwright is required for the local browser test")
+    def test_reload_recovers_menu_after_cookie_consent(self):
+        dashboard = """<button id="reject" onclick="acceptCookies()">Nichts akzeptieren</button>
+            <nav id="menu" hidden><a href="/consumption">Verbrauchsdaten</a></nav>
+            <script>
+                if (sessionStorage.getItem('cookies-reviewed')) {
+                    reject.hidden = true;
+                    menu.hidden = false;
+                }
+                function acceptCookies() {
+                    sessionStorage.setItem('cookies-reviewed', 'yes');
+                    reject.hidden = true;
+                }
+            </script>"""
+        steps = []
+        messages = []
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("WN_TEST_CHROMIUM"))
+            page = browser.new_page()
+            page.route(PORTAL_URL, lambda route: route.fulfill(content_type="text/html", body=dashboard))
+            page.set_default_navigation_timeout(10000)
+            page.goto(PORTAL_URL)
+            page.set_default_timeout(3000)
+            menu = page.get_by_role("link", name="Verbrauchsdaten")
+            cookie_button = page.get_by_role("button", name="Nichts akzeptieren")
+            _wait_for_portal_menu(page, menu, cookie_button, step=steps.append,
+                                  report=lambda message, **_: messages.append(message))
+            self.assertTrue(menu.is_visible())
+            self.assertEqual(steps, [
+                "waiting for the portal menu after sign-in",
+                "dismissing the cookie dialog",
+                "waiting for the cookie dialog to close",
+                "waiting for the portal menu after the cookie dialog",
+                "reloading the portal after the cookie dialog",
+                "waiting for the portal menu after reloading",
+            ])
+            self.assertEqual(len(messages), 1)
             browser.close()
