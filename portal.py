@@ -69,9 +69,41 @@ def _control(page, config, key, default):
     return page.locator(selector) if selector else default
 
 
-def _sign_in(page, config, username, password):
+def _no_progress(phase):
+    pass
+
+
+def _debug_host(url):
+    host = urlsplit(url).hostname or ""
+    if host in {"smartmeter-web.wienernetze.at", "log.wien", "validate.perfdrive.com"}:
+        return host
+    if host.endswith(".wienernetze.at"):
+        return "Wiener Netze service"
+    return "other host" if host else "no host"
+
+
+def _observe_page(page, debug):
+    def response_received(response):
+        kind = response.request.resource_type
+        if kind == "document" or (kind in {"fetch", "xhr"} and response.status >= 400):
+            debug(f"HTTP {response.status} ({kind}) on {_debug_host(response.url)}.")
+
+    def request_failed(request):
+        kind = request.resource_type
+        if kind in {"document", "fetch", "xhr"}:
+            failure = request.failure or ""
+            reason = f" ({failure})" if re.fullmatch(r"net::ERR_[A-Z0-9_]+", failure) else ""
+            debug(f"Request failed ({kind}) on {_debug_host(request.url)}{reason}.")
+
+    page.on("response", response_received)
+    page.on("requestfailed", request_failed)
+    page.on("pageerror", lambda _: debug("The browser reported a page script error."))
+
+
+def _sign_in(page, config, username, password, *, step=_no_progress):
     from playwright.sync_api import Error, TimeoutError
 
+    step("opening the portal entry page")
     try:
         response = page.goto(PORTAL_URL, wait_until="commit")
     except Error:
@@ -81,6 +113,7 @@ def _sign_in(page, config, username, password):
     if response and response.status >= 400:
         raise RuntimeError(f"Portal sign-in entry returned HTTP {response.status}.")
 
+    step("waiting for the logwien email form")
     try:
         login_entry = config.get("selectors", "login_entry", fallback="")
         if login_entry:
@@ -100,10 +133,12 @@ def _sign_in(page, config, username, password):
 
     phase = "entering the logwien email address"
     try:
+        step(phase)
         _check_login_origin(page.url)
         user_field.fill(username)
 
         phase = "opening the logwien password form"
+        step(phase)
         pass_field = _control(page, config, "password", page.locator('input[type="password"]:visible'))
         next_button = _control(page, config, "username_next", page.locator("#stepEmail_loginContinueButton:visible"))
         next_button.or_(pass_field).first.wait_for()
@@ -113,6 +148,7 @@ def _sign_in(page, config, username, password):
         _check_login_origin(page.url)
 
         phase = "submitting the logwien password form"
+        step(phase)
         pass_field.fill(password)
         submit = page.locator("#stepPw_submitButton:visible")
         if not submit.is_visible():
@@ -126,7 +162,7 @@ def _sign_in(page, config, username, password):
         raise RuntimeError(f"Portal login failed while {phase}.") from None
 
 
-def _export_csv(page, destination, start, end, meter_ids, config):
+def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_progress):
     """Download from the portal once the browser has signed in."""
     from playwright.sync_api import TimeoutError
 
@@ -150,24 +186,33 @@ def _export_csv(page, destination, start, end, meter_ids, config):
     )
     reject_optional_cookies = page.get_by_role("button", name="Nichts akzeptieren", exact=True)
     ready = menu.or_(export_page)
+    step("waiting for the portal menu after sign-in")
     ready.or_(reject_optional_cookies).filter(visible=True).first.wait_for()
     if reject_optional_cookies.is_visible():
+        step("dismissing the cookie dialog")
         reject_optional_cookies.click()
+        step("waiting for the portal menu after the cookie dialog")
     ready.filter(visible=True).first.wait_for()
     if not export_page.is_visible():
+        step("opening Verbrauchsdaten")
         menu.click()
+    step("opening Datenexport")
     export_page.click()
 
     daily_radio = page.locator("#radio-DayValues:visible")
     value_type = control("value_type", page.get_by_role("combobox"))
+    step("waiting for the export controls")
     daily_radio.or_(value_type).filter(visible=True).first.wait_for()
     wizard = daily_radio.is_visible()
     meter_selector = config.get("selectors", "meter_checkbox", fallback="")
+    step("selecting Tageswerte")
     if wizard:
         daily_radio.check()
         next_button = page.get_by_role("button", name="Weiter", exact=True)
         next_button.click()
+        step("selecting both meters")
         _select_meters(page, meter_ids, meter_selector, wizard)
+        step("opening the export date form")
         next_button.click()
     elif value_type.evaluate("element => element.tagName") == "SELECT":
         value_type.select_option(label="Tageswerte")
@@ -175,34 +220,41 @@ def _export_csv(page, destination, start, end, meter_ids, config):
         value_type.click()
         control("daily_option", page.get_by_role("option", name="Tageswerte", exact=True)).click()
 
+    step("entering the export start date")
     if wizard:
         _fill_date(control("start_date", page.locator("#dateFrom")), start)
+        step("entering the export end date")
         _fill_date(control("end_date", page.locator("#dateTo")), end)
     else:
         _fill_date(control("start_date", page.get_by_label(re.compile("Zeitpunkt von", re.I))), start)
+        step("entering the export end date")
         _fill_date(control("end_date", page.get_by_label(re.compile("Zeitpunkt bis", re.I))), end)
+        step("selecting both meters")
         _select_meters(page, meter_ids, meter_selector, wizard)
 
     button_label = "Daten exportieren" if wizard else "Exportieren"
+    step("clicking the export button")
     try:
         with page.expect_download() as download:
             control("export_button", page.get_by_role("button", name=button_label, exact=True)).click()
+            step("waiting for the CSV download")
     except TimeoutError:
         if page.get_by_text("Es ist ein Netzwerkfehler passiert", exact=False).is_visible():
             raise RuntimeError("The portal reported a network error during export.") from None
         raise
+    step("saving the downloaded CSV")
     download.value.save_as(destination)
 
 
 def download_csv(destination: Path, start: date, end: date, meter_ids: list[str],
-                 config: ConfigParser, *, report=print) -> None:
+                 config: ConfigParser, *, report=print, debug=None) -> None:
     """Save the website download to the caller's private working directory."""
     username = os.environ.get("WN_USERNAME")
     password = os.environ.get("WN_PASSWORD")
     if not username or not password:
         raise ValueError("Set WN_USERNAME and WN_PASSWORD in the job environment.")
     try:
-        from playwright.sync_api import Error, sync_playwright
+        from playwright.sync_api import Error, TimeoutError, sync_playwright
     except ImportError:
         raise RuntimeError("Install requirements.txt and run python -m playwright install chromium.") from None
 
@@ -214,21 +266,33 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
         raise ValueError("portal.action_pause_ms must be between 0 and 10000.")
     phase = "starting Chromium (install the browser with python -m playwright install chromium)"
     page = None
+
+    def step(name):
+        nonlocal phase
+        phase = name
+        if debug:
+            debug(f"Step: {name}.")
+
+    if debug:
+        debug(f"Browser timeout: {timeout}s. Action delay: {pause}ms.")
+        debug("Starting Chromium.")
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
                 headless=config.getboolean("portal", "headless", fallback=True), slow_mo=pause
             )
             for attempt in range(2):
-                phase = "creating the browser session"
+                step("creating the browser session")
+                page = None
                 context = browser.new_context(accept_downloads=True, locale="de-AT", timezone_id="Europe/Vienna")
                 try:
                     page = context.new_page()
                     page.set_default_timeout(timeout * 1000)
-                    phase = "signing in via logwien"
-                    _sign_in(page, config, username, password)
-                    phase = "opening Datenexport or downloading the CSV"
-                    _export_csv(page, destination, start, end, meter_ids, config)
+                    if debug:
+                        debug(f"Browser session {attempt + 1}.")
+                        _observe_page(page, debug)
+                    _sign_in(page, config, username, password, step=step)
+                    _export_csv(page, destination, start, end, meter_ids, config, step=step)
                     break
                 except _LoginFormTimeout as error:
                     if attempt > 0:
@@ -238,8 +302,14 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
                     context.close()
                 sleep(LOGIN_RETRY_SECONDS)
             browser.close()
-    except Error:
+    except (Error, RuntimeError, ValueError) as error:
+        if debug:
+            host = _debug_host(page.url) if page else "no page"
+            debug(f"Stopped while {phase} ({type(error).__name__}, {host}).")
+        if not isinstance(error, Error):
+            raise
         # Playwright call logs can contain credential values, meter IDs and session URLs.
         if page and urlsplit(page.url).hostname == "validate.perfdrive.com":
             raise RuntimeError("The portal requests human verification in the browser.") from None
-        raise RuntimeError(f"Portal download failed while {phase}.") from None
+        outcome = "timed out" if isinstance(error, TimeoutError) else "failed"
+        raise RuntimeError(f"Portal download {outcome} while {phase}.") from None

@@ -9,6 +9,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from importer import read_points, write_points
@@ -17,6 +18,7 @@ from importer import read_points, write_points
 class ImportLog:
     def __init__(self):
         self.indent = ""
+        self.started = monotonic()
 
     def start(self, timestamp, message):
         prefix = f"{timestamp.isoformat(timespec='seconds')}: "
@@ -27,8 +29,13 @@ class ImportLog:
         message = message.replace("\n", f"\n{self.indent}")
         print(f"{self.indent}{message}", file=file, flush=True)
 
+    def debug(self, message):
+        elapsed = monotonic() - self.started
+        print(f"DEBUG +{elapsed:.1f}s {message}", file=sys.stderr, flush=True)
+
 
 def run(args, log: ImportLog) -> None:
+    debug = log.debug if args.debug else None
     config = configparser.ConfigParser(interpolation=None)
     with args.config.open(encoding="utf-8-sig") as stream:
         config.read_file(stream)
@@ -53,13 +60,17 @@ def run(args, log: ImportLog) -> None:
         log.start(now, f"downloading {start} through {end}.")
         with tempfile.TemporaryDirectory(prefix="wn-export-") as directory:
             path = Path(directory) / "daily.csv"
-            download_csv(path, start, end, list(meters), config, report=log.detail)
+            download_csv(path, start, end, list(meters), config, report=log.detail, debug=debug)
+            if debug:
+                debug("Validating the downloaded CSV.")
             points = read_points(path, meters, start, end)
         log.detail(f"{len(points)} of {days * 2} daily values available.")
 
     if args.dry_run:
         log.detail(f"Validated {len(points)} daily values (dry run).")
         return
+    if debug:
+        debug("Writing validated readings to InfluxDB.")
     write_points(points, config.get("influxdb", "url"), config.get("influxdb", "database"),
                  os.environ.get("INFLUX_USERNAME"), os.environ.get("INFLUX_PASSWORD"))
     log.detail(f"Wrote {len(points)} daily values.")
@@ -70,6 +81,7 @@ def main(argv=None) -> int:
     parser.add_argument("--config", type=Path, required=True, help="path to the local INI file")
     parser.add_argument("--csv", type=Path, help="read a saved two-meter export")
     parser.add_argument("--dry-run", action="store_true", help="validate without writing to InfluxDB")
+    parser.add_argument("--debug", action="store_true", help="emit timed portal diagnostics")
     log = ImportLog()
     try:
         run(parser.parse_args(argv), log)

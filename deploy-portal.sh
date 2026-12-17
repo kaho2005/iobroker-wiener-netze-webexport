@@ -36,23 +36,15 @@ podman run --rm --pull=never "$image" --help >/dev/null
 
 exec 9> "$config_dir/portal.lock"
 flock 9
-current_image=$(awk '$1 ~ /^localhost\/wn-export:[[:alnum:]_.-]+$/ { print $1 }' "$launcher")
-if [[ ! $current_image =~ ^localhost/wn-export:[a-zA-Z0-9_.-]+$ ]]; then
-    printf 'Could not identify one image in %s\n' "$launcher" >&2
-    exit 1
-fi
-if [[ $current_image == "$image" ]]; then
+replacement=$(mktemp "$launcher.XXXXXX")
+git -C "$repo" show "$commit:run-portal.sh" | sed "s|@PORTAL_IMAGE@|$image|g" > "$replacement"
+chmod --reference="$launcher" -- "$replacement"
+bash -n "$replacement"
+if cmp -s -- "$launcher" "$replacement"; then
     printf 'Already configured to use %s.\n' "$image"
     exit 0
 fi
 
-replacement=$(mktemp "$launcher.XXXXXX")
-awk -v current="$current_image" -v updated="$image" '
-    $1 == current { sub(/localhost\/wn-export:[[:alnum:]_.-]+/, updated) }
-    { print }
-' "$launcher" > "$replacement"
-chmod --reference="$launcher" -- "$replacement"
-bash -n "$replacement"
 backup="$launcher.before-${commit:0:12}"
 if [[ ! -e $backup ]]; then
     cp -a -- "$launcher" "$backup"

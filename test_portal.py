@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from portal import PORTAL_URL, _check_login_origin, _export_csv, _sign_in, download_csv
+from portal import PORTAL_URL, _check_login_origin, _export_csv, _observe_page, _sign_in, download_csv
 
 try:
     from playwright.sync_api import TimeoutError, sync_playwright
@@ -24,6 +24,45 @@ class PortalTest(unittest.TestCase):
         for url in ("http://log.wien", "https://log.wien.example", "https://other.invalid"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 _check_login_origin(url)
+
+    def test_browser_diagnostics_keep_status_and_omit_url_details(self):
+        page = Mock()
+        lines = []
+        _observe_page(page, lines.append)
+        handlers = dict(call.args for call in page.on.call_args_list)
+        response = Mock(status=401, url="https://api.wienernetze.at/AT123?token=private")
+        response.request.resource_type = "xhr"
+        handlers["response"](response)
+        response.status = 200
+        handlers["response"](response)
+        request = Mock(resource_type="document", url="https://log.wien/session?token=private",
+                       failure="net::ERR_CONNECTION_RESET")
+        handlers["requestfailed"](request)
+        handlers["pageerror"](RuntimeError("private page details"))
+        self.assertEqual(lines, [
+            "HTTP 401 (xhr) on Wiener Netze service.",
+            "Request failed (document) on log.wien (net::ERR_CONNECTION_RESET).",
+            "The browser reported a page script error.",
+        ])
+
+    @unittest.skipUnless(sync_playwright, "Playwright is required for the login test")
+    def test_download_timeout_reports_the_last_step(self):
+        def timed_out(*args, step):
+            step("waiting for the CSV download")
+            raise TimeoutError("private Playwright call log")
+
+        lines = []
+        with patch.dict(os.environ, WN_USERNAME="test@example.invalid", WN_PASSWORD="test"), \
+                patch("playwright.sync_api.sync_playwright") as playwright, \
+                patch("portal._sign_in"), patch("portal._export_csv", side_effect=timed_out):
+            browser = playwright.return_value.__enter__.return_value.chromium.launch.return_value
+            page = browser.new_context.return_value.new_page.return_value
+            page.url = f"{PORTAL_URL}export?token=private"
+            with self.assertRaisesRegex(RuntimeError, r"timed out while waiting for the CSV download\."):
+                download_csv(Path("test.csv"), date(2026, 12, 1), date(2026, 12, 2),
+                             ["AT001", "AT002"], ConfigParser(), debug=lines.append)
+        self.assertIn("Stopped while waiting for the CSV download (TimeoutError, smartmeter-web.wienernetze.at).", lines)
+        self.assertNotIn("private", "\n".join(lines))
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the login test")
     def test_email_form_timeout_retries_before_sending_credentials(self):

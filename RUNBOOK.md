@@ -27,7 +27,7 @@ git rev-parse HEAD
 
 The deployed measurement format was introduced in `d4fd48ae1b7f264c4dad04be6c53ead8b3d8ef10`. Documentation-only commits can be checked out without rebuilding the virtual environment or the portal image. The portal image contains the Python sources copied at build time. Rebuild it when deploying changes to those sources.
 
-On `grafana`, run `bash /root/wn-export/deploy-portal.sh` as `root` after checking out the tested GitHub commit. It uses the existing local `localhost/wn-export:d4fd48a` image and the checked-out commit's Python files. After a successful startup check, it backs up `run-portal` and switches its image under the cron job's lock. The next scheduled run uses the new image. The startup check prints the program's help without opening the portal. The initial setup below documents how to build the local base image.
+On `grafana`, run `bash /root/wn-export/deploy-portal.sh` as `root` after checking out the tested GitHub commit. It uses the existing local `localhost/wn-export:d4fd48a` image and the checked-out commit's Python files. After a successful startup check, it backs up `run-portal` and installs the launcher from the same commit under the cron job's lock. The next scheduled run uses the new image. The startup check prints the program's help without opening the portal. The initial setup below documents how to build the local base image.
 
 ## Set up a local CSV import
 
@@ -161,19 +161,11 @@ install -d -m 700 /root/.config/wn-export
 Create the launcher if it is missing. In `/root/wn-export/config.ini`, use the accepted meter mapping with `url = http://localhost:8086` and `database = iobroker` under `[influxdb]`.
 
 ```bash
-cat > /root/.config/wn-export/run-portal <<'EOF'
-#!/bin/bash
-set -eu
-. /root/.config/wn-export/portal.env
-
-exec /usr/bin/podman run --rm --pull=never --interactive \
-  --network=host --cap-drop=ALL --security-opt=no-new-privileges \
-  --env=WN_USERNAME --env=WN_PASSWORD \
-  --env=INFLUX_USERNAME --env=INFLUX_PASSWORD \
-  localhost/wn-export:d4fd48a "$@" < /root/wn-export/config.ini
-EOF
+sed 's|@PORTAL_IMAGE@|localhost/wn-export:d4fd48a|g' /root/wn-export/run-portal.sh \
+  > /root/.config/wn-export/run-portal
 chmod 700 /root/.config/wn-export/run-portal
 
+bash /root/wn-export/deploy-portal.sh
 /root/.config/wn-export/run-portal --dry-run
 ```
 
@@ -195,6 +187,16 @@ systemctl is-active crond
 ```
 
 Expect `enabled` and `active`. After the first scheduled time, check `tail -n 20 /root/.config/wn-export/portal.log` and confirm new daily values in both measurements. Each portal run logs its start time in Europe/Vienna and its requested date range on one line. Counts, retries, and errors appear on indented lines below it. If a data row has an unexpected layout, the log reports the number of fields and which positions contain data without printing the CSV contents. After a reboot, `crond` starts automatically and reads the job for the next scheduled time. The seven-day window can recover missed days within that window. To pause the job, move `/etc/cron.d/wn-export-portal` outside `/etc/cron.d/`.
+
+### Diagnose a failing portal run
+
+With `--debug`, the launcher saves each run's output on `grafana` in `/root/.config/wn-export/debug/portal-*.log`, including failed runs. The file is created with mode `600`. Set `WN_EXPORT_DEBUG_DIR` in the launcher environment to use a different directory. The regular log names the debug file and keeps its usual summary. The debug file adds timed portal steps, HTTP document statuses, failed document or API requests, HTTP API errors, and the final exit code. Diagnostics record approved host names or service labels and omit full URLs, headers, request bodies, page contents, credentials, and CSV values.
+
+To collect diagnostics during the next scheduled run, append `--debug` to `run-portal` before the log redirection in `/etc/cron.d/wn-export-portal`. Remove the flag when diagnosis is complete. For an immediate test with no database write, run the launcher with both flags.
+
+```bash
+/usr/bin/flock -n /root/.config/wn-export/portal.lock /root/.config/wn-export/run-portal --debug --dry-run
+```
 
 ## Native browser downloads on supported Linux distributions
 

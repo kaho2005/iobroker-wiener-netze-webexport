@@ -19,9 +19,10 @@ class CommandTest(unittest.TestCase):
     def test_portal_job_window_and_dry_run(self):
         meters = ["AT000A", "AT000B"]
 
-        def fake_download(path, start, end, selected, config, *, report):
+        def fake_download(path, start, end, selected, config, *, report, debug):
             self.assertEqual(selected, meters)
             self.assertEqual((end - start).days, 6)
+            self.assertIsNone(debug)
             path.write_text(
                 f"Datum;AT000A (1) - Verbrauch [kWh];;AT000B (2) - Verbrauch [kWh];;\n"
                 f"{end:%d.%m.%Y};3,456;;0,000;;",
@@ -54,9 +55,10 @@ class CommandTest(unittest.TestCase):
                 ])
 
     def test_portal_retry_and_failure_align_under_run_start(self):
-        def failed_download(*args, report):
+        def failed_download(*args, report, debug):
             report("Timed out opening the logwien email form. Retrying once.", file=sys.stderr)
-            raise RuntimeError("Portal download failed while opening Datenexport or downloading the CSV.")
+            debug("Step: waiting for the CSV download.")
+            raise RuntimeError("Portal download timed out while waiting for the CSV download.")
 
         config = Path(__file__).with_name("config.example.ini")
         with patch("portal.download_csv", side_effect=failed_download), \
@@ -65,12 +67,14 @@ class CommandTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(output):
             clock.now.return_value = PORTAL_START
-            self.assertEqual(main(["--config", str(config)]), 1)
+            self.assertEqual(main(["--config", str(config), "--debug"]), 1)
             write.assert_not_called()
-        self.assertEqual(output.getvalue().splitlines(), [
+        heading, retry, debug_line, failure = output.getvalue().splitlines()
+        self.assertRegex(debug_line, r"^DEBUG \+\d+\.\d+s Step: waiting for the CSV download\.$")
+        self.assertEqual([heading, retry, failure], [
             PORTAL_HEADING,
             f"{INDENT}Timed out opening the logwien email form. Retrying once.",
-            f"{INDENT}Import failed: Portal download failed while opening Datenexport or downloading the CSV.",
+            f"{INDENT}Import failed: Portal download timed out while waiting for the CSV download.",
         ])
 
     def test_invalid_export_never_reaches_database(self):
