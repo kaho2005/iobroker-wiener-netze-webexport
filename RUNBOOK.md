@@ -242,7 +242,7 @@ The default window covers the previous seven completed Vienna calendar days and 
 
 ## Portal controls
 
-The browser follows the account login and the portal's **Verbrauchsdaten → Datenexport** workflow. In the export wizard it selects **Tageswerte**, checks both configured meters, enters the date range and clicks **Daten exportieren**. Verify the download from the intended host with the portal dry run.
+The browser follows the account login and opens **Datenexport** from **Energiedaten** or from the **Details Datenexport** link on the dashboard. It also recognizes the earlier **Verbrauchsdaten** menu. In the export wizard it selects **Tageswerte**, checks both configured meters, enters the date range and clicks **Daten exportieren**. Verify the download from the intended host with the portal dry run.
 
 If the browser times out handling the cookie dialog or waiting for the menu immediately afterward, it reloads the portal once in the same browser session. The log shows the reload and which step follows it.
 

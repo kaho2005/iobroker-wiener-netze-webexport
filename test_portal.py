@@ -166,10 +166,17 @@ class PortalTest(unittest.TestCase):
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the local browser test")
     def test_wizard_from_privacy_dialog_to_csv(self):
-        dashboard = """<div id="consent" role="dialog">
-            <button type="button" onclick="consent.hidden=true; nav.inert=false">Nichts akzeptieren</button>
-            </div><nav id="nav" inert><a href="/consumption">Verbrauchsdaten</a></nav>"""
-        consumption = """<a class="c-card__link" href="/export"><h2>Datenexport</h2>Hier öffnen</a>"""
+        consent = """<div id="consent" role="dialog">
+            <button type="button" onclick="consent.hidden=true; nav.inert=false">Nichts akzeptieren</button></div>"""
+        navigation = {
+            "legacy": """<nav id="nav" inert><a href="/consumption">Verbrauchsdaten</a></nav>""",
+            "submenu": """<nav id="nav" inert><a href="/energiedaten">Energiedaten</a>
+                <button aria-label="Untermenü von Energiedaten" onclick="exportLink.hidden=false">▼</button>
+                <a id="exportLink" href="/energiedaten/datenexport" hidden>Datenexport</a></nav>""",
+            "dashboard": """<section id="nav" inert><h2>Export von Daten</h2>
+                <a href="/energiedaten/datenexport" aria-label="Details Datenexport">Details</a></section>""",
+        }
+        legacy_card = """<a class="c-card__link" href="/energiedaten/datenexport"><h2>Datenexport</h2>Hier öffnen</a>"""
         wizard = """<section id="kind"><input id="radio-DayValues" type="radio">
             <button onclick="if (document.getElementById('radio-DayValues').checked)
                 {kind.hidden=true; meters.hidden=false}">Weiter</button></section>
@@ -193,19 +200,26 @@ class PortalTest(unittest.TestCase):
                 link.download = 'Tageswerte.csv'; link.click();
             }
             </script>"""
-        pages = {PORTAL_URL: dashboard, PORTAL_URL + "consumption": consumption, PORTAL_URL + "export": wizard}
         with tempfile.TemporaryDirectory() as directory, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get("WN_TEST_CHROMIUM"))
-            page = browser.new_page()
-            page.route("**/*", lambda route: route.fulfill(
-                content_type="text/html; charset=utf-8", body=pages[route.request.url]
-            ))
-            page.set_default_timeout(5000)
-            page.goto(PORTAL_URL)
-            destination = Path(directory) / "download.csv"
-            _export_csv(page, destination, date(2025, 3, 29), date(2025, 3, 31),
-                        ["AT001", "AT002"], ConfigParser())
-            self.assertEqual(destination.read_text(), "wizard CSV")
+            for entry, markup in navigation.items():
+                with self.subTest(entry=entry):
+                    pages = {
+                        PORTAL_URL: consent + markup,
+                        PORTAL_URL + "consumption": legacy_card,
+                        PORTAL_URL + "energiedaten/datenexport": wizard,
+                    }
+                    page = browser.new_page()
+                    page.route("**/*", lambda route: route.fulfill(
+                        content_type="text/html; charset=utf-8", body=pages[route.request.url]
+                    ))
+                    page.set_default_timeout(5000)
+                    page.goto(PORTAL_URL)
+                    destination = Path(directory) / f"{entry}.csv"
+                    _export_csv(page, destination, date(2025, 3, 29), date(2025, 3, 31),
+                                ["AT001", "AT002"], ConfigParser())
+                    self.assertEqual(destination.read_text(), "wizard CSV")
+                    page.close()
             browser.close()
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the local browser test")

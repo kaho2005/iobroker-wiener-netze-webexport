@@ -211,15 +211,17 @@ def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_pr
     export_page = control(
         "export_page",
         page.get_by_role("link", name="Datenexport", exact=True)
+        .or_(page.get_by_role("link", name="Details Datenexport", exact=True))
         .or_(page.get_by_role("button", name="Datenexport", exact=True))
         .or_(page.get_by_role("menuitem", name="Datenexport", exact=True))
         .or_(export_card),
     ).filter(visible=True).first
     menu = control(
         "menu",
-        page.get_by_role("link", name="Verbrauchsdaten", exact=True)
+        page.get_by_role("button", name="Untermenü von Energiedaten", exact=True)
+        .or_(page.get_by_role("link", name="Verbrauchsdaten", exact=True))
         .or_(page.get_by_role("button", name="Verbrauchsdaten", exact=True)),
-    )
+    ).filter(visible=True).first
     reject_optional_cookies = page.get_by_role("button", name="Nichts akzeptieren", exact=True)
     try:
         _wait_for_portal_menu(page, menu.or_(export_page), reject_optional_cookies, step=step, report=report)
@@ -233,7 +235,7 @@ def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_pr
                 capture(screenshot)
         raise
     if not export_page.is_visible():
-        step("opening Verbrauchsdaten")
+        step("opening the energy data menu")
         menu.click()
     step("opening Datenexport")
     export_page.click()
