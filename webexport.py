@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+from base64 import b64encode
 from datetime import datetime, timedelta
 from pathlib import Path
 from time import monotonic
@@ -33,9 +34,13 @@ class ImportLog:
         elapsed = monotonic() - self.started
         print(f"DEBUG +{elapsed:.1f}s {message}", file=sys.stderr, flush=True)
 
+    def screenshot(self, image):
+        print(f"PORTAL_SCREENSHOT {b64encode(image).decode('ascii')}", file=sys.stderr, flush=True)
+
 
 def run(args, log: ImportLog) -> None:
-    debug = log.debug if args.debug else None
+    debug = log.debug if args.debug or args.debug_page else None
+    capture = log.screenshot if args.debug_page else None
     config = configparser.ConfigParser(interpolation=None)
     with args.config.open(encoding="utf-8-sig") as stream:
         config.read_file(stream)
@@ -60,7 +65,7 @@ def run(args, log: ImportLog) -> None:
         log.start(now, f"downloading {start} through {end}.")
         with tempfile.TemporaryDirectory(prefix="wn-export-") as directory:
             path = Path(directory) / "daily.csv"
-            download_csv(path, start, end, list(meters), config, report=log.detail, debug=debug)
+            download_csv(path, start, end, list(meters), config, report=log.detail, debug=debug, capture=capture)
             if debug:
                 debug("Validating the downloaded CSV.")
             points = read_points(path, meters, start, end)
@@ -82,6 +87,7 @@ def main(argv=None) -> int:
     parser.add_argument("--csv", type=Path, help="read a saved two-meter export")
     parser.add_argument("--dry-run", action="store_true", help="validate without writing to InfluxDB")
     parser.add_argument("--debug", action="store_true", help="emit timed portal diagnostics")
+    parser.add_argument("--debug-page", action="store_true", help="also capture the portal page on a menu timeout")
     log = ImportLog()
     try:
         run(parser.parse_args(argv), log)

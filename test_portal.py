@@ -48,7 +48,7 @@ class PortalTest(unittest.TestCase):
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the login test")
     def test_download_timeout_reports_the_last_step(self):
-        def timed_out(*args, step, report):
+        def timed_out(*args, step, report, capture):
             step("waiting for the CSV download")
             raise TimeoutError("private Playwright call log")
 
@@ -64,6 +64,22 @@ class PortalTest(unittest.TestCase):
                              ["AT001", "AT002"], ConfigParser(), debug=lines.append)
         self.assertIn("Stopped while waiting for the CSV download (TimeoutError, smartmeter-web.wienernetze.at).", lines)
         self.assertNotIn("private", "\n".join(lines))
+
+    @unittest.skipUnless(sync_playwright, "Playwright is required for the portal test")
+    def test_screenshot_is_only_captured_on_the_portal(self):
+        for url in (PORTAL_URL, "https://log.wien/"):
+            with self.subTest(url=url), patch("portal._wait_for_portal_menu", side_effect=TimeoutError("menu")):
+                page = Mock(url=url)
+                page.screenshot.return_value = b"image"
+                capture = Mock()
+                with self.assertRaises(TimeoutError):
+                    _export_csv(page, Path("test.csv"), date(2026, 12, 1), date(2026, 12, 2),
+                                ["AT001", "AT002"], ConfigParser(), capture=capture)
+                if url == PORTAL_URL:
+                    capture.assert_called_once_with(b"image")
+                else:
+                    page.screenshot.assert_not_called()
+                    capture.assert_not_called()
 
     @unittest.skipUnless(sync_playwright, "Playwright is required for the login test")
     def test_email_form_timeout_retries_before_sending_credentials(self):

@@ -82,6 +82,11 @@ def _debug_host(url):
     return "other host" if host else "no host"
 
 
+def _is_portal_page(page):
+    origin = urlsplit(page.url)
+    return origin.scheme == "https" and origin.netloc == urlsplit(PORTAL_URL).netloc
+
+
 def _observe_page(page, debug):
     def response_received(response):
         kind = response.request.resource_type
@@ -181,8 +186,7 @@ def _wait_for_portal_menu(page, ready, reject_optional_cookies, *, step, report)
             step("waiting for the portal menu after the cookie dialog")
             visible_menu.wait_for()
         except TimeoutError:
-            origin = urlsplit(page.url)
-            if attempt or origin.scheme != "https" or origin.netloc != urlsplit(PORTAL_URL).netloc:
+            if attempt or not _is_portal_page(page):
                 raise
             report("Portal menu unavailable after handling the cookie dialog. Reloading the portal once.",
                    file=sys.stderr)
@@ -194,9 +198,9 @@ def _wait_for_portal_menu(page, ready, reject_optional_cookies, *, step, report)
             return
 
 
-def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_progress, report=print):
+def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_progress, report=print, capture=None):
     """Download from the portal once the browser has signed in."""
-    from playwright.sync_api import TimeoutError
+    from playwright.sync_api import Error, TimeoutError
 
     def control(key, default):
         return _control(page, config, key, default)
@@ -217,7 +221,17 @@ def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_pr
         .or_(page.get_by_role("button", name="Verbrauchsdaten", exact=True)),
     )
     reject_optional_cookies = page.get_by_role("button", name="Nichts akzeptieren", exact=True)
-    _wait_for_portal_menu(page, menu.or_(export_page), reject_optional_cookies, step=step, report=report)
+    try:
+        _wait_for_portal_menu(page, menu.or_(export_page), reject_optional_cookies, step=step, report=report)
+    except TimeoutError:
+        if capture and _is_portal_page(page):
+            try:
+                screenshot = page.screenshot(timeout=5000, mask=[page.locator("input, textarea, iframe, [contenteditable]")])
+            except Error:
+                report("Could not capture the portal page.", file=sys.stderr)
+            else:
+                capture(screenshot)
+        raise
     if not export_page.is_visible():
         step("opening Verbrauchsdaten")
         menu.click()
@@ -272,7 +286,7 @@ def _export_csv(page, destination, start, end, meter_ids, config, *, step=_no_pr
 
 
 def download_csv(destination: Path, start: date, end: date, meter_ids: list[str],
-                 config: ConfigParser, *, report=print, debug=None) -> None:
+                 config: ConfigParser, *, report=print, debug=None, capture=None) -> None:
     """Save the website download to the caller's private working directory."""
     username = os.environ.get("WN_USERNAME")
     password = os.environ.get("WN_PASSWORD")
@@ -317,7 +331,8 @@ def download_csv(destination: Path, start: date, end: date, meter_ids: list[str]
                         debug(f"Browser session {attempt + 1}.")
                         _observe_page(page, debug)
                     _sign_in(page, config, username, password, step=step)
-                    _export_csv(page, destination, start, end, meter_ids, config, step=step, report=report)
+                    _export_csv(page, destination, start, end, meter_ids, config,
+                                step=step, report=report, capture=capture)
                     break
                 except _LoginFormTimeout as error:
                     if attempt > 0:

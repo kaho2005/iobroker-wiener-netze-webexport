@@ -19,10 +19,11 @@ class CommandTest(unittest.TestCase):
     def test_portal_job_window_and_dry_run(self):
         meters = ["AT000A", "AT000B"]
 
-        def fake_download(path, start, end, selected, config, *, report, debug):
+        def fake_download(path, start, end, selected, config, *, report, debug, capture):
             self.assertEqual(selected, meters)
             self.assertEqual((end - start).days, 6)
             self.assertIsNone(debug)
+            self.assertIsNone(capture)
             path.write_text(
                 f"Datum;AT000A (1) - Verbrauch [kWh];;AT000B (2) - Verbrauch [kWh];;\n"
                 f"{end:%d.%m.%Y};3,456;;0,000;;",
@@ -55,7 +56,7 @@ class CommandTest(unittest.TestCase):
                 ])
 
     def test_portal_retry_and_failure_align_under_run_start(self):
-        def failed_download(*args, report, debug):
+        def failed_download(*args, report, debug, capture):
             report("Timed out opening the logwien email form. Retrying once.", file=sys.stderr)
             debug("Step: waiting for the CSV download.")
             raise RuntimeError("Portal download timed out while waiting for the CSV download.")

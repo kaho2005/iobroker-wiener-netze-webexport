@@ -198,6 +198,8 @@ To collect diagnostics during the next scheduled run, append `--debug` to `run-p
 /usr/bin/flock -n /root/.config/wn-export/portal.lock /root/.config/wn-export/run-portal --debug --dry-run
 ```
 
+Use `--debug-page` in place of `--debug` for a single run to capture the portal viewport if the menu times out. The launcher writes the PNG beside the debug log. Form fields and embedded frames are masked. Visible customer details elsewhere on the page may appear in the PNG.
+
 ## Native browser downloads on supported Linux distributions
 
 Use a Linux distribution supported by Playwright. Install the browser under the account that will run the job.
